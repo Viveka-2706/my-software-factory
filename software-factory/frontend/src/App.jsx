@@ -4,6 +4,7 @@ import "./App.css";
 const API = "http://localhost:8000";
 const WS_URL = "ws://localhost:8000/ws";
 const STAGE_LIMIT = 60; // seconds per stage (same limit as the backend)
+const FIX_ROUNDS = 4; // fix rounds of the debugger (same as the backend)
 
 // The assembly line: the order here is the order the agents work in
 const STAGES = [
@@ -11,7 +12,7 @@ const STAGES = [
   { id: "design", label: "Design", job: "Files, functions and data flow" },
   { id: "coding", label: "Coding", job: "Writes the code from the design" },
   { id: "testing", label: "Testing", job: "Writes and runs pytest tests" },
-  { id: "debugging", label: "Debugging", job: "Fixes failing tests" },
+  { id: "debugging", label: "Debugging", job: "Fixes problems, up to 60s per round", perRound: true },
   { id: "docs", label: "Docs", job: "Writes the README" },
 ];
 const STATUS_TEXT = { waiting: "Waiting", running: "Working", done: "Done", failed: "Failed", skipped: "Not needed" };
@@ -96,8 +97,29 @@ function Entry({ e }) {
   return <div className="note">{e.text}</div>;
 }
 
+// The whole build as plain text: stages, files, debugger notes and the full test output
+function buildReport({ request, stages, times, log, result }) {
+  const lines = ["SOFTWARE FACTORY REPORT", `Request: ${request}`, ""];
+  STAGES.forEach((s, i) => {
+    const t = times[s.id];
+    const secs = t?.start && t?.end ? Math.round((t.end - t.start) / 1000) : null;
+    lines.push(`${i + 1}. ${s.label}: ${stages[s.id]}${secs !== null ? ` (${secs}s)` : ""}`);
+  });
+  if (result) lines.push("", `Result: ${result.passed ? "all checks passed" : "STILL FAILING"}`);
+  if (result?.problems) lines.push("Still wrong:", result.problems);
+  lines.push("", "ACTIVITY");
+  log.forEach((e) => {
+    if (e.type === "stage") lines.push("", `== ${indexOf(e.name)}. ${labelOf(e.name)} ==`);
+    else if (e.type === "tool") lines.push(`wrote ${e.info}${/^(Error|Skipped)/.test(e.output || "") ? ` -> ${e.output}` : ""}`);
+    else if (e.type === "say") lines.push(`${e.agent === "debugging" ? "Bug found" : e.agent}: ${e.text}`);
+    else if (e.type === "tests") lines.push(`TEST RUN ${e.attempt + 1}: ${e.passed ? "passed" : "FAILED"}`, e.output, "");
+    else lines.push(`${e.type === "error" ? "ERROR: " : "note: "}${e.text}`);
+  });
+  return lines.join("\n");
+}
+
 // A small button that copies some text
-function CopyButton({ text }) {
+function CopyButton({ text, label = "Copy" }) {
   const [copied, setCopied] = useState(false);
   async function copy() {
     try {
@@ -110,7 +132,7 @@ function CopyButton({ text }) {
   }
   return (
     <button className="copy" onClick={copy}>
-      {copied ? "Copied" : "Copy"}
+      {copied ? "Copied" : label}
     </button>
   );
 }
@@ -153,6 +175,8 @@ export default function App() {
   const [running, setRunning] = useState(false);
   const [stages, setStages] = useState(idle());
   const [times, setTimes] = useState({}); // { stageId: { start, end } } in milliseconds
+  const [waits, setWaits] = useState({}); // { stageId: milliseconds spent waiting for Groq's rate limit }
+  const currentStage = useRef(null);
   const [now, setNow] = useState(Date.now());
   const [log, setLog] = useState([]);
   const [files, setFiles] = useState([]);
@@ -182,18 +206,30 @@ export default function App() {
     if (ev.type === "start") {
       setStages(idle());
       setTimes({});
+      setWaits({});
+      currentStage.current = null;
       setLog([]);
       setResult(null);
       setOpen(null);
       startedAt.current = t;
       setRunning(true);
+    } else if (ev.type === "fix_start") {
+      // "Try fixing again": keep the log and the files, run the debugging stage once more
+      setRunning(true);
+      setResult(null);
+      setTimes((prev) => ({ ...prev, debugging: undefined }));
+      setWaits((w) => ({ ...w, debugging: 0 }));
+      setLog((l) => [...l, { type: "note", text: "Trying to fix the project again..." }]);
     } else if (ev.type === "stage") {
       setStages((s) => ({ ...s, [ev.name]: ev.status }));
       setTimes((prev) => {
         const start = prev[ev.name]?.start ?? t;
         return { ...prev, [ev.name]: ev.status === "running" ? { start } : { start, end: t } };
       });
-      if (ev.status === "running") setLog((l) => [...l, { type: "stage", name: ev.name }]);
+      if (ev.status === "running") {
+        currentStage.current = ev.name;
+        setLog((l) => [...l, { type: "stage", name: ev.name }]);
+      }
     } else if (ev.type === "files") {
       loadFiles();
     } else if (ev.type === "result") {
@@ -216,6 +252,12 @@ export default function App() {
       setRunning(false);
       setStages((s) => Object.fromEntries(Object.entries(s).map(([k, v]) => [k, v === "running" ? "waiting" : v])));
       setLog((l) => [...l, { type: "note", text: "Stopped." }]);
+    } else if (ev.type === "note" && /Waiting (\d+) seconds/.test(ev.text)) {
+      // time spent waiting for Groq is not the agent's work time: show it separately
+      const id = currentStage.current;
+      const ms = Number(ev.text.match(/Waiting (\d+) seconds/)[1]) * 1000;
+      if (id) setWaits((w) => ({ ...w, [id]: (w[id] || 0) + ms }));
+      setLog((l) => [...l, ev]);
     } else if (ev.type === "note" && ev.text.endsWith("agent is working...")) {
       // the stage heading already says this
     } else {
@@ -278,13 +320,17 @@ export default function App() {
     ws.current.send(JSON.stringify({ type: "start", text: text.trim() }));
   }
 
+  function fix() {
+    if (!running && connected) ws.current.send(JSON.stringify({ type: "fix" }));
+  }
+
   function stop() {
     ws.current.send(JSON.stringify({ type: "stop" }));
   }
 
   const seconds = (id) => {
     const t = times[id];
-    return t?.start ? Math.max(0, Math.round(((t.end ?? now) - t.start) / 1000)) : null;
+    return t?.start ? Math.max(0, Math.round(((t.end ?? now) - t.start - (waits[id] || 0)) / 1000)) : null;
   };
   const finished = STAGES.filter((s) => ["done", "skipped", "failed"].includes(stages[s.id])).length;
   const building = running || finished > 0;
@@ -338,6 +384,8 @@ export default function App() {
         {STAGES.map((s, i) => {
           const status = stages[s.id];
           const secs = seconds(s.id);
+          const limited = !s.perRound; // the debugger gets a minute per fix round, not for the whole stage
+          const late = limited && status === "running" && secs > 45;
           return (
             <li key={s.id} className={`station ${status}`}>
               <i className="stripe" />
@@ -347,14 +395,15 @@ export default function App() {
               <div className="foot">
                 <em>{STATUS_TEXT[status]}</em>
                 {secs !== null && status !== "skipped" && (
-                  <span className={`time ${status === "running" && secs > 45 ? "late" : ""}`}>
+                  <span className={`time ${late ? "late" : ""}`}>
                     {formatTime(secs)}
-                    {status === "running" ? ` / ${STAGE_LIMIT}s` : ""}
+                    {status === "running" && limited ? ` / ${STAGE_LIMIT}s` : ""}
+                    {waits[s.id] ? <small title="Time spent waiting for Groq's rate limit (not counted)"> +{Math.round(waits[s.id] / 1000)}s wait</small> : null}
                   </span>
                 )}
               </div>
-              {status === "running" && (
-                <div className={`meter ${secs > 45 ? "late" : ""}`}>
+              {status === "running" && limited && (
+                <div className={`meter ${late ? "late" : ""}`}>
                   <i style={{ width: `${Math.min(100, (secs / STAGE_LIMIT) * 100)}%` }} />
                 </div>
               )}
@@ -373,6 +422,18 @@ export default function App() {
           </span>
           <a href={`${API}/download`}>Download project (.zip)</a>
         </div>
+      )}
+
+      {result && !result.passed && result.problems && (
+        <section className="problems">
+          <h2>What is still wrong</h2>
+          <pre>{result.problems}</pre>
+          <div className="problem-actions">
+            <button className="go" onClick={fix} disabled={running}>Try fixing again</button>
+            <span>The debugger gets {FIX_ROUNDS} more rounds on this same project. Nothing is rebuilt.</span>
+          </div>
+          <p>Press <b>Copy log</b> in the Activity panel to copy the whole report, including the debugger's notes.</p>
+        </section>
       )}
 
       {result?.run && (
@@ -396,7 +457,12 @@ export default function App() {
 
       <main>
         <section className="panel">
-          <h2>Activity</h2>
+          <div className="panel-head">
+            <h2>Activity</h2>
+            {log.length > 0 && (
+              <CopyButton label="Copy log" text={buildReport({ request: text, stages, times, log, result })} />
+            )}
+          </div>
           <div className="log" ref={logBox}>
             {log.length === 0 && (
               <div className="empty-state">

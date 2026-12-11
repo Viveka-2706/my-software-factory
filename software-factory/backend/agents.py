@@ -65,7 +65,8 @@ AGENTS = {
             "ui.table for lists with several columns, ui.numbered for lists of sentences (tips, advice, steps), "
             "ui.ok / ui.error / ui.info for messages. Never shorten or cut any text. Catch ValueError and show it with "
             "ui.error, never a traceback. Call ui.goodbye when leaving and end the file with: "
-            "if __name__ == '__main__': ui.run(main). No tests." + UI_HELP + FILE_FORMAT
+            "if __name__ == '__main__': ui.run(main). Every method or function that main.py calls must exist in "
+            "your logic modules with exactly that name. No tests." + UI_HELP + FILE_FORMAT
         ),
     },
     "testing": {
@@ -78,21 +79,27 @@ AGENTS = {
             "the logic modules shown to you (they sit in the project root; not main.py or ui.py) and use only public "
             "names that really exist: never a name that starts with an underscore and never a module variable. "
             "Create a fresh object for every test, with no file path, so no files are written. Work out every "
-            "expected value by tracing the code you are given. Never guess a number, a threshold or the exact wording of a "
+            "expected value by tracing the code you are given. Tests must not depend on randomness, the current "
+            "time or the keyboard. Never guess a number, a threshold or the exact wording of a "
             "message: test only what the code really does." + FILE_FORMAT
         ),
     },
     "debugging": {
-        "max_tokens": 3000,
+        "max_tokens": 3500,
+        "effort": "medium",  # finding a bug is the hardest job, so this agent thinks longer than the others
         "root_only": True,
         "prompt": (
-            "You are a Debugging Engineer. You get failing pytest output, the requirements and the files "
-            "involved. Decide for EACH failing test: (a) the code breaks the requirements (for example it is "
+            "You are a Debugging Engineer. You get the output of the checks (pytest, and a run of main.py with typed "
+            "answers), the requirements and the files involved. If main.py crashed or calls something that does "
+            "not exist, fix main.py to use the real names (or add the missing method, whichever matches the "
+            "design). For failing tests decide for EACH one: (a) the code breaks the requirements (for example it is "
             "missing input validation) -> fix the code; (b) the test expects something the code never promised "
             "(a wrong number, wrong arithmetic, or guessed wording of a message) -> fix the test. "
             "Write every file at exactly the path shown in its header: never create new files, folders or packages, "
-            "and never change ui.py. Fix ALL failing tests in one answer. First write ONE line starting with "
-            "'Bug:' that explains the causes. Then give ONLY the files you changed, each with its FULL corrected content." + FILE_FORMAT
+            "and never change ui.py. Never delete tests or test functions: fix them. Fix ALL the problems that are "
+            "listed in one answer. If EARLIER FIX ATTEMPTS are listed, they did not solve everything, so try "
+            "something different. A file that ends with '(cut, too long)' must not be returned. "
+            "First write ONE line starting with 'Bug:' that explains the causes. Then give ONLY the files you changed, each with its FULL corrected content." + FILE_FORMAT
         ),
     },
     "docs": {

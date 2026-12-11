@@ -45,19 +45,48 @@ If the model name is rejected, set `GROQ_MODEL=` in `.env` to a model your key c
 | 2 | Design | requirements | `docs/design.md` | 1200 tokens |
 | 3 | Coding | requirements, design | the source code (`main.py` uses `ui.py`) | 3500 tokens |
 | 4 | Testing | requirements, code (not `main.py`) | `test_main_logic.py` | 2200 tokens |
-| 5 | Debugging | test output, requirements, the failing files in full | corrected files | 3000 tokens |
+| 5 | Debugging | check output, requirements, the files involved in full | corrected files | 3000 tokens |
 | 6 | Docs | code, test status | `README.md` | 1200 tokens |
 
 **Every agent works the same way:** one model call. The agent answers with its file(s) in a simple
 text format (`=== FILE: path ===` ... `=== END FILE ===`) and the factory saves them. No tool calls
 are needed, so there is no tool JSON that can break.
 
-After stage 4 the factory runs the tests itself. If they fail, the Debugging agent gets the pytest
-output and, for each failing test, decides whether the code or the test is wrong. It returns corrected files and the tests run again, up to 3 rounds. If the tests pass at once,
-the debugging stage is skipped.
+After stage 4 the factory checks the project itself, with no model needed:
+
+1. It runs the tests (`pytest`).
+2. If they pass, it **starts `main.py` like a user would**, with typed answers for the first three menu
+   options, and looks for a crash. The tests do not cover `main.py`, so this finds mistakes such as
+   calling a method that does not exist. It runs in a temporary copy, so it leaves no files behind.
+
+If either check fails, the Debugging agent gets the output. For a failing test it decides whether the code
+or the test is wrong, and for a crash it fixes `main.py` or adds the missing method. It returns corrected
+files and the checks run again, up to 4 rounds. If everything passes at once, the debugging stage is skipped.
 
 The agents never talk to each other directly. Each agent hands its work to the next one **through
 files in `workspace/`**, so you can open any file and see exactly what each agent produced.
+
+## What keeps the debugger reliable (for every project)
+
+- **It always sees the problem and the code.** It gets one list of *all* failing tests first, then the
+  details, and the files involved shown in full. Small files stay complete and the space they do not need
+  goes to bigger files.
+- **Every Python file an agent returns is checked for syntax errors** before it is saved. A broken file is
+  never saved: the agent is asked again with the exact line and message.
+- **It cannot delete tests to make them pass.** An answer with fewer tests is rejected and asked again.
+- **It thinks harder than the other agents** (`reasoning_effort` medium instead of low), because finding a bug is the hardest job.
+- **It remembers its earlier rounds** and is told to try something different if the problem is not solved.
+- **It cannot make a mess:** files must be in the project root, `ui.py` cannot be changed, and no new
+  folders or packages are accepted.
+- **Two checks decide success:** the tests, and a run of `main.py` with typed answers.
+
+## When a build still ends with problems
+
+- The dashboard shows **What is still wrong** (the failing tests and the first details) right under the banner.
+- **Try fixing again** gives the debugger another set of rounds on the same project. Nothing is rebuilt:
+  the requirements, design, code and tests stay as they are.
+- **Copy log** (in the Activity panel) copies a plain-text report of the whole build: stages, the debugger's
+  "Bug found" notes, the full pytest output and any Groq waiting. Paste it when asking for help.
 
 ## The dashboard
 
@@ -83,8 +112,10 @@ so `main.py` is the only "screen". To change the look of all projects, edit `ui_
 
 ## Why it is fast
 
-- **One minute per stage.** Every stage has a hard limit of 60 seconds (`STAGE_SECONDS` in `factory.py`).
-  The whole debugging stage, all rounds together, also gets one minute.
+- **One minute per stage.** Every stage has a hard limit of 60 seconds of work (`STAGE_SECONDS` in `factory.py`).
+  Time spent waiting for Groq's rate limit is shown separately (for example `+25s wait`) and is **not** counted,
+  because that wait is not the agent's fault.
+  Each debugging fix round gets its own minute (up to 4 rounds, and only when something fails).
 - **Short answers.** Each agent has a limit for the length of its answer (`max_tokens` in `agents.py`)
   and is told to keep files small (under about 60 lines).
 - **Short tasks.** Each agent only gets what it needs, and long files are cut (see `factory.py`).

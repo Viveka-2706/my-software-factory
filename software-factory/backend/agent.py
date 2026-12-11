@@ -60,14 +60,17 @@ def run_tests():
 
 
 # ---------- talking to the model ----------
-async def call_model(messages, send, max_tokens):
+rate_wait = {"seconds": 0.0}  # total time spent waiting for Groq's rate limit (the factory does not count it)
+
+
+async def call_model(messages, send, max_tokens, effort="low"):
     """One model call. max_tokens limits the length of the answer: shorter answers are faster
     and use less of Groq's tokens-per-minute limit."""
     for attempt in range(5):
         try:
             extra = {"max_completion_tokens": max_tokens}
-            if "gpt-oss" in MODEL:  # a reasoning model: less "thinking" is faster
-                extra["reasoning_effort"] = "low"
+            if "gpt-oss" in MODEL:  # a reasoning model: "low" is fast, "medium" thinks longer (for hard problems)
+                extra["reasoning_effort"] = effort
             return await client.chat.completions.create(
                 model=MODEL, messages=messages, temperature=0.2, extra_body=extra)
         except RateLimitError as e:
@@ -76,6 +79,7 @@ async def call_model(messages, send, max_tokens):
                 wait = max(3, int(float(e.response.headers["retry-after"])) + 1)
             except (KeyError, ValueError, AttributeError):
                 pass
+            rate_wait["seconds"] += wait
             await send({"type": "note", "text": f"Groq rate limit reached. Waiting {wait} seconds..."})
             await asyncio.sleep(wait)
         except APIStatusError as e:
@@ -116,24 +120,43 @@ def is_nested(path):
     return "/" in os.path.normpath(path).replace("\\", "/")
 
 
-async def generate(name, system, task, send, max_tokens, say_intro=False, root_only=False):
+def syntax_problem(files):
+    """A message about the first Python file that cannot be compiled (or "" if all are fine)."""
+    for path, content in files.items():
+        if path.endswith(".py") and os.path.normpath(path) not in PROTECTED:
+            try:
+                compile(content, path, "exec")
+            except SyntaxError as e:
+                return f"{path} has a syntax error on line {e.lineno}: {e.msg}."
+    return ""
+
+
+async def generate(name, system, task, send, max_tokens, say_intro=False, root_only=False, check=None, effort="low"):
     """One agent = one model call. The answer contains the files and the factory saves them.
     There are no tool calls, so there is no JSON that can break.
-    root_only=True: every file must sit directly in the project root (no folders or packages)."""
+    root_only=True: every file must sit directly in the project root (no folders or packages).
+    Every Python file in the answer is checked for syntax errors. check(files) may return another reason to
+    reject the answer. A rejected answer is asked for again once. Returns the text before the first file."""
     await send({"type": "note", "text": f"{name.capitalize()} agent is working..."})
     messages = [{"role": "system", "content": system}, {"role": "user", "content": task}]
-    files, text = {}, ""
+    files, text, problem = {}, "", ""
     for _ in range(2):
-        response = await call_model(messages, send, max_tokens)
+        response = await call_model(messages, send, max_tokens, effort)
+        used = getattr(getattr(response, "usage", None), "total_tokens", None)
+        if used:  # shown in the activity log, so a slow build can be explained (Groq allows 8000 per minute)
+            await send({"type": "note", "text": f"{name.capitalize()} agent used {used} tokens."})
         text = response.choices[0].message.content or ""
         files = parse_files(text)
         too_long = response.choices[0].finish_reason == "length"  # the answer hit the token limit
         nested = [p for p in files if root_only and is_nested(p)]
-        if files and not too_long and not nested:
+        problem = (syntax_problem(files) or (check(files) if check else "")) if files else ""
+        if files and not too_long and not nested and not problem:
             break
         if too_long:
             hint = ("Your answer was cut off because it was too long. Answer again, much shorter: fewer lines, "
                     "fewer comments, no extra features.")
+        elif problem:
+            hint = f"{problem} Answer again with ALL files, with this problem fixed."
         elif nested:
             hint = (f"These files are inside folders: {', '.join(nested)}. Not allowed: every file must be directly "
                     "in the project root, with no folders and no packages. Answer again with all files in the root.")
@@ -143,6 +166,8 @@ async def generate(name, system, task, send, max_tokens, say_intro=False, root_o
         messages += [{"role": "assistant", "content": text}, {"role": "user", "content": hint}]
     if not files:
         raise RuntimeError(f"The {name} agent did not return any files. Press Build project to try again.")
+    if problem:  # still wrong after the second try: saving it would make the project worse
+        raise RuntimeError(f"The {name} agent's answer was rejected: {problem} Press Build project to try again.")
     nested = [p for p in files if root_only and is_nested(p)]
     if nested:  # still inside folders after the second try: saving only some files would break the project
         raise RuntimeError(f"The {name} agent kept putting files in folders ({', '.join(nested)}). "
@@ -161,3 +186,4 @@ async def generate(name, system, task, send, max_tokens, say_intro=False, root_o
             except Exception as e:
                 out = f"Error: {e}"
         await send({"type": "result", "agent": name, "output": out})
+    return intro

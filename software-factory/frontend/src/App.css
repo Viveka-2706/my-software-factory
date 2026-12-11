@@ -114,6 +114,7 @@ textarea::placeholder { color: var(--muted); }
 .station em { font-style: normal; font-weight: 700; font-size: 0.85rem; }
 .station .time { font-family: var(--mono); font-size: 0.8rem; color: var(--muted); }
 .station .time.late { color: var(--bad); font-weight: 700; }
+.station .time small { font-weight: 400; opacity: 0.8; }
 
 .station.done .stripe { background: var(--ok); }
 .station.done em { color: var(--ok); }
@@ -148,6 +149,17 @@ textarea::placeholder { color: var(--muted); }
 .banner a { color: #fff; text-decoration: underline; }
 @media (prefers-color-scheme: dark) { .banner.pass, .banner.fail { color: #0e1621; } .banner a { color: #0e1621; } }
 
+/* ---------- what is still wrong ---------- */
+.problems {
+  margin-bottom: 16px; padding: 14px 16px; background: var(--bad-bg);
+  border: 1px solid var(--bad); border-radius: 4px;
+}
+.problems h2 { margin: 0 0 8px; font-size: 1.05rem; color: var(--bad); }
+.problems p { margin: 8px 0 0; font-size: 0.88rem; color: var(--muted); }
+.problem-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 10px; }
+.problem-actions .go { padding: 8px 18px; }
+.problem-actions span { font-size: 0.88rem; color: var(--muted); }
+
 /* ---------- how to run ---------- */
 .howto {
   margin-bottom: 16px; padding: 14px 16px; background: var(--panel);
@@ -172,6 +184,7 @@ main { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); ga
 
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 14px 16px; }
 .panel h2 { margin: 0 0 10px; font-size: 1.05rem; }
+.panel-head { display: flex; justify-content: space-between; align-items: baseline; }
 .empty { color: var(--muted); margin: 6px 0; }
 
 /* ---------- activity log ---------- */

@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 
 from agent import WORKSPACE, reset_workspace, safe_path
-from factory import run_factory
+from factory import run_factory, run_fix
 
 reset_workspace()  # a fresh start: no files left over from an earlier run
 app = FastAPI()
@@ -54,9 +54,9 @@ async def socket(ws: WebSocket):
     async def send(event):
         await ws.send_json(event)
 
-    async def run(text):
+    async def run(job):
         try:
-            await run_factory(text, send)
+            await job
         except asyncio.CancelledError:
             await send({"type": "stopped"})
         except Exception as e:
@@ -67,7 +67,9 @@ async def socket(ws: WebSocket):
             data = await ws.receive_json()
             busy = task is not None and not task.done()
             if data["type"] == "start" and not busy:
-                task = asyncio.create_task(run(data["text"]))
+                task = asyncio.create_task(run(run_factory(data["text"], send)))
+            elif data["type"] == "fix" and not busy:  # try again to fix the project that is in the workspace
+                task = asyncio.create_task(run(run_fix(send)))
             elif data["type"] == "stop" and busy:
                 task.cancel()
     except WebSocketDisconnect:
